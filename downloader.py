@@ -18,38 +18,39 @@ class Downloader:
 
     @staticmethod
     def _find_yt_dlp():
-        executable = shutil.which("yt-dlp")
-
-        if executable:
-            return executable
-
         python_executable = shutil.which("python")
 
-        if python_executable:
-            try:
-                result = subprocess.run(
-                    [python_executable, "-m", "yt_dlp", "--version"],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    timeout=15
-                )
+        if not python_executable:
+            raise DownloaderError(
+                "Python could not be found."
+            )
 
-                if result.returncode == 0:
-                    return [python_executable, "-m", "yt_dlp"]
+        try:
+            result = subprocess.run(
+                [python_executable, "-m", "yt_dlp", "--version"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=15
+            )
 
-            except KeyboardInterrupt:
-                raise DownloadInterrupted(
-                    "Operation interrupted by user."
-                )
+        except KeyboardInterrupt:
+            raise DownloadInterrupted(
+                "Operation interrupted by user."
+            )
 
-            except (OSError, subprocess.SubprocessError):
-                pass
+        except (OSError, subprocess.SubprocessError) as error:
+            raise DownloaderError(
+                f"Failed to check yt-dlp: {error}"
+            ) from error
 
-        raise DownloaderError(
-            "yt-dlp could not be found. "
-            "Install it with: python -m pip install yt-dlp"
-        )
+        if result.returncode != 0:
+            raise DownloaderError(
+                "yt-dlp is not installed in the current Python environment. "
+                "Install it with: python -m pip install yt-dlp"
+            )
+
+        return [python_executable, "-m", "yt_dlp"]
 
     def get_version(self):
         command = self._command("--version")
@@ -230,11 +231,7 @@ class Downloader:
             time.sleep(0.5)
 
     def _command(self, *arguments):
-        if isinstance(self.executable, list):
-            return self.executable + list(arguments)
-
-        return [self.executable, *arguments]
-
+        return self.executable + list(arguments)
 
 class FakeDownloader:
     def __init__(self):
