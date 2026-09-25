@@ -70,7 +70,7 @@ def run(handle, no_errors=False):
     print(f"Looking up Twitch user: {handle}")
 
     api = TwitchAPI()
-    database = VideoDatabase()
+    database = VideoDatabase(DOWNLOAD_ROOT / "twitch-dl.json")
 
     user = api.get_user(handle)
 
