@@ -1,3 +1,11 @@
 downloaded/
 __pycache__/
+*.py[cod]
 twitch.env
+channels.txt
+agysession.sh
+.venv/
+.cache/
+.config/
+.local/
+*.log

@@ -1,263 +1,129 @@
 # TwitchArchiver
 
 > **This project is vibecoded.**
-> It was developed with the assistance of AI, with the resulting code tested and reviewed manually.
+> It was developed with AI assistance, with the resulting code tested and reviewed manually.
 
-A small Python utility for archiving Twitch VODs locally using the Twitch API and `yt-dlp`.
-
-The program keeps track of successfully archived VODs in a JSON database and avoids downloading the same VOD twice.
+A Python CLI utility for archiving Twitch VODs (plus optional thumbnails and chat replays) locally using the Twitch Helix API, `yt-dlp`, and a JSON index database.
 
 ## Features
 
-* Fetches all archived VODs from a Twitch channel.
-* Skips the currently active livestream.
-* Downloads VODs using `yt-dlp`.
-* Stores videos as Matroska (`.mkv`) files without re-encoding.
-* Organizes files by creator, year and month.
-* Uses the Twitch VOD ID as the archive identity.
-* Keeps Twitch metadata in a JSON database.
-* Detects existing files that are missing from the database.
-* Detects database entries whose local files are missing.
-* Detects archived VODs that are no longer available through Twitch.
-* Handles interrupted downloads and cleans up temporary files.
-* Supports interactive retrying after failed downloads.
-* Supports non-interactive error handling with `-ne` / `--no-errors`.
+* Archives VODs for one or multiple Twitch channels (`handles` or `--channels-file`).
+* Skips the currently active livestream (matched by `stream_id`, not title).
+* Downloads VODs via `yt-dlp` and remuxes to Matroska (`.mkv`) without re-encoding.
+* Organizes files by creator, year, and month under `downloaded/`.
+* Optional `--thumbnails` (`.jpg`) and `--chat` (`.chat.json`) sidecars, including automatic backfill for already-archived VODs still available on Twitch.
+* Tracks completed archives in `downloaded/twitch-dl.json` (schema v3, with automatic migration from v1 and v2).
+* Reconciles Twitch state, database entries, and local files safely (never deletes local media when Twitch removes a VOD).
+* Supports `--dry-run`, `--limit`, `--since`, `--rate-limit`, `--quiet`, `--log-file`, and non-interactive `-ne` / `--no-errors` mode (non-destructive).
+* Handles `Ctrl+C` interruption, terminates the `yt-dlp` process tree (POSIX and Windows), and cleans up temporary `.part` / `.ytdl` files.
 
 ## Requirements
 
-* Python 3
-* A Twitch Developer application
-* `requests`
-* `yt-dlp`
+* Python 3.10+
+* `ffmpeg` / `ffprobe` (recommended for remuxing, thumbnail conversion, and output validation)
+* A Twitch Developer application (Client ID + Client Secret)
+* Python dependencies:
 
-Install the Python dependencies with:
-
-```text
-python -m pip install requests yt-dlp
+```bash
+python -m pip install -r requirements.txt
 ```
-
-`yt-dlp` can also be installed separately and made available through `PATH`.
 
 ## Twitch API credentials
 
-The program requires a Twitch Client ID and Client Secret.
+On first launch, if `twitch.env` does not contain credentials, the program prompts for them and writes `twitch.env`:
 
-On first launch, if `twitch.env` does not contain the credentials, the program will ask for them and create/update the file automatically.
-
-The file has this format:
-
-```text
+```dotenv
 TWITCH_CLIENT_ID="your_client_id"
 TWITCH_CLIENT_SECRET="your_client_secret"
 ```
 
-Do not publish `twitch.env` or commit it to a public repository.
+Never commit `twitch.env` to a public repository (it is listed in `.gitignore`).
 
 ## Usage
 
-Run:
+Single channel:
 
-```text
-python main.py <twitch_handle>
+```bash
+python main.py examplestreamer
 ```
 
-For example:
+Multiple channels or from a file (see [channels.example.txt](channels.example.txt)):
 
-```text
-python main.py example
+```bash
+python main.py streamer1 streamer2 -ne --thumbnails --chat
+python main.py -c channels.txt -ne --thumbnails --chat
 ```
 
-To automatically skip failed downloads instead of asking whether to retry:
+Useful options:
 
-```text
-python main.py example -ne
-```
-
-`--no-errors` is equivalent:
-
-```text
-python main.py example --no-errors
-```
+| Flag | Description |
+|---|---|
+| `-c`, `--channels-file PATH` | Read Twitch usernames from a file (one per line, `#` comments ignored) |
+| `-ne`, `--no-errors` | Non-interactive mode: retries transient download errors with backoff, skips permanent failures, and never deletes files or DB entries |
+| `--dry-run` | Simulate Twitch sync and reconciliation without downloading or modifying `twitch-dl.json` |
+| `--limit N` | Consider at most the `N` newest VODs per channel |
+| `--since YYYY-MM-DD` | Consider only VODs created on or after `YYYY-MM-DD` |
+| `--rate-limit RATE` | Pass `--limit-rate` to `yt-dlp` (e.g., `5M`) |
+| `--thumbnails` | Download VOD thumbnails as `.jpg` sidecars (and backfill missing ones) |
+| `--chat` | Archive VOD chat replay as `.chat.json` sidecars (and backfill missing ones) |
+| `-q`, `--quiet` | Suppress non-error stdout output |
+| `--log-file PATH` | Append timestamped run output to a log file |
 
 ## File layout
 
-Downloaded videos are stored under `downloaded/`:
-
 ```text
 downloaded/
+├── twitch-dl.json
 └── Creator/
     └── 2026/
         └── 09/
-            └── 123456789_Creator_VOD title_2026-09-23 18-37-12.mkv
+            ├── 123456789_Creator_VOD title_2026-09-23 18-37-12.mkv
+            ├── 123456789_Creator_VOD title_2026-09-23 18-37-12.jpg        # with --thumbnails
+            └── 123456789_Creator_VOD title_2026-09-23 18-37-12.chat.json  # with --chat
 ```
 
-The filename format is:
+Windows-invalid filename characters are sanitized when creating files, while original metadata is preserved in `downloaded/twitch-dl.json`.
 
-```text
-<VOD ID>_<creator>_<title>_<date and time>.mkv
-```
+## Database (`downloaded/twitch-dl.json`)
 
-Windows-invalid filename characters are sanitized when creating the file, while the original Twitch metadata is preserved in the database.
+The database indexes successfully archived VODs keyed by Twitch VOD ID (string). Current schema version is `3`, with automatic migration from `1` and `2` and POSIX `fcntl.flock` locking for concurrent safety.
 
-## Database
+Each record stores:
 
-The archive database is stored in:
-
-```text
-twitch-dl.json
-```
-
-The database contains only VODs that have been successfully associated with a local archived file.
-
-The Twitch VOD ID is used as the unique identifier.
-
-A database entry contains metadata such as:
-
-* VOD ID
-* stream ID
-* creator
-* title
-* creation date
-* duration
-* Twitch URL
-* local filename
-
-The database is not intended to be a cache of Twitch. It represents the local archive.
-
-### Missing local files
-
-If a database entry exists but its local file is missing, the program reports the inconsistency.
-
-In normal mode, it asks whether the database entry should be removed.
-
-With `--no-errors`, the entry is removed automatically. If the VOD is still available on Twitch, it is then downloaded again during the same run.
-
-### VODs removed from Twitch
-
-A VOD that is no longer returned by Twitch is not automatically removed from the database.
-
-If the local file still exists, the archive is kept.
-
-If both the Twitch VOD and local file are unavailable, the database entry is still retained because there is no way to reconstruct the archive automatically.
-
-## Current livestream handling
-
-Twitch archived VODs can have the same title as the current livestream, so the title cannot be used to identify the live VOD.
-
-The program compares the VOD's `stream_id` with the ID of the currently active stream.
-
-If they match, the VOD is skipped.
-
-Older VODs from previous streams with the same title are still downloaded normally.
-
-## Download format
-
-Videos are stored as Matroska files (`.mkv`).
-
-`yt-dlp` is instructed to merge/remux the downloaded streams into MKV:
-
-```text
---merge-output-format mkv
---remux-video mkv
-```
-
-No video re-encoding is performed by the archiver.
-
-The temporary files created by `yt-dlp` are removed after successful or failed downloads.
-
-## Error handling
-
-By default, a failed download asks:
-
-```text
-Retry this download? [Y/N]:
-```
-
-`Y` retries the download.
-
-`N` skips it.
-
-With `-ne` / `--no-errors`, failed downloads are skipped automatically.
-
-A failed or interrupted download is not added to the database.
-
-Pressing `Ctrl+C` interrupts the current operation and terminates the `yt-dlp` process tree.
+* `id`, `stream_id`, `creator`, `title`, `created_at`, `duration`, `url`, `filename`
+* `file_size` (`int | null`)
+* `thumbnail_file` (`string | null`)
+* `chat_file` (`string | null`)
 
 ## Project structure
 
 ```text
-main.py
-    Command-line interface and main archive workflow.
-
-twitch_api.py
-    Twitch API authentication and VOD/stream retrieval.
-
-archive.py
-    Determines which Twitch VODs need to be downloaded.
-
-downloader.py
-    Runs yt-dlp and handles download failures and cleanup.
-
-filename.py
-    Generates and sanitizes archive paths.
-
-database.py
-    Reads, writes and manages the JSON archive database.
-
-twitch.env
-    Local Twitch API credentials.
-
-twitch-dl.json
-    Local archive database.
-
-downloaded/
-    Local VOD archive.
+main.py               CLI, reconciliation, backfill, and orchestration
+twitch_api.py         Twitch OAuth and Helix API client with retries
+archive.py            Download candidate selection
+downloader.py         yt-dlp wrapper, output validation, and cleanup
+chat.py               Twitch GQL VOD chat downloader (.chat.json)
+filename.py           Path resolution, sanitization, and containment checks
+database.py           JSON database load/migrate/lock/save (schema v3)
+tests/                Unit and regression test suite
+requirements.txt      Python dependencies
+channels.example.txt  Example channel list for --channels-file
+ROADMAP.md            Project roadmap and completed milestones
+AI-DOCUMENTATION.md   Detailed architecture and invariants
 ```
 
 ## Testing
 
-The modules containing self-tests can be run directly:
+Run the full test suite:
 
-```text
+```bash
+python -m unittest discover -s tests -v
+```
+
+Module self-tests can also be run directly:
+
+```bash
 python filename.py
-```
-
-```text
 python database.py
-```
-
-```text
 python downloader.py
 ```
-
-The main program can then be tested with:
-
-```text
-python main.py <twitch_handle>
-```
-
-The project does not use a separate test framework.
-
-## Design
-
-The basic workflow is:
-
-```text
-Twitch API
-    ↓
-VOD metadata
-    ↓
-Archive/database consistency checks
-    ↓
-Determine missing VODs
-    ↓
-yt-dlp
-    ↓
-MKV file
-    ↓
-Successful archive → database entry
-```
-
-The database is updated only after the final output file has been successfully created.
-
-This prevents failed, interrupted or skipped downloads from being incorrectly marked as archived.

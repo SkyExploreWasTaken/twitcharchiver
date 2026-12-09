@@ -1,4 +1,5 @@
 import os
+import time
 from pathlib import Path
 
 import requests
@@ -50,6 +51,7 @@ def get_credentials():
 
     client_id = env_values.get("TWITCH_CLIENT_ID")
     client_secret = env_values.get("TWITCH_CLIENT_SECRET")
+    env_updated = False
 
     if not client_id:
         client_id = input("Enter your Twitch Client ID: ").strip()
@@ -58,6 +60,7 @@ def get_credentials():
             raise TwitchAPIError("Twitch Client ID cannot be empty.")
 
         env_values["TWITCH_CLIENT_ID"] = client_id
+        env_updated = True
 
     if not client_secret:
         client_secret = input("Enter your Twitch Client Secret: ").strip()
@@ -66,8 +69,10 @@ def get_credentials():
             raise TwitchAPIError("Twitch Client Secret cannot be empty.")
 
         env_values["TWITCH_CLIENT_SECRET"] = client_secret
+        env_updated = True
 
-    save_env_file(env_values)
+    if env_updated:
+        save_env_file(env_values)
 
     return client_id, client_secret
 
@@ -82,18 +87,24 @@ class TwitchAPI:
 
         self.client_id = client_id
         self.client_secret = client_secret
+        self.session = requests.Session()
         self.access_token = self._get_access_token()
 
     def _get_access_token(self):
-        response = requests.post(
-            OAUTH_URL,
-            data={
-                "client_id": self.client_id,
-                "client_secret": self.client_secret,
-                "grant_type": "client_credentials"
-            },
-            timeout=15
-        )
+        try:
+            response = self.session.post(
+                OAUTH_URL,
+                data={
+                    "client_id": self.client_id,
+                    "client_secret": self.client_secret,
+                    "grant_type": "client_credentials"
+                },
+                timeout=15
+            )
+        except requests.RequestException as error:
+            raise TwitchAPIError(
+                f"Failed to get access token: {error}"
+            ) from error
 
         if not response.ok:
             raise TwitchAPIError(
@@ -101,7 +112,12 @@ class TwitchAPI:
                 f"{response.status_code} {response.text}"
             )
 
-        data = response.json()
+        try:
+            data = response.json()
+        except ValueError as error:
+            raise TwitchAPIError(
+                f"Invalid JSON in access token response: {error}"
+            ) from error
 
         if "access_token" not in data:
             raise TwitchAPIError(
@@ -110,24 +126,66 @@ class TwitchAPI:
 
         return data["access_token"]
 
-    def _request(self, endpoint, params=None):
-        response = requests.get(
-            f"{API_BASE}{endpoint}",
-            headers={
-                "Authorization": f"Bearer {self.access_token}",
-                "Client-Id": self.client_id
-            },
-            params=params,
-            timeout=15
-        )
+    @staticmethod
+    def _retry_delay(response, attempt):
+        """Compute bounded retry delay from Twitch rate-limit headers or backoff."""
+        retry_after = response.headers.get("Retry-After")
+        if retry_after:
+            try:
+                return max(0.5, min(float(retry_after), 60.0))
+            except ValueError:
+                pass
 
-        if not response.ok:
-            raise TwitchAPIError(
-                f"Twitch API request failed: "
-                f"{response.status_code} {response.text}"
-            )
+        if response.status_code == 429:
+            reset_at = response.headers.get("Ratelimit-Reset")
+            if reset_at:
+                try:
+                    return max(0.5, min(float(reset_at) - time.time(), 60.0))
+                except ValueError:
+                    pass
 
-        return response.json()
+        return float(min(2 ** attempt, 30))
+
+    def _request(self, endpoint, params=None, max_retries=3):
+        url = f"{API_BASE}{endpoint}"
+        headers = {
+            "Authorization": f"Bearer {self.access_token}",
+            "Client-Id": self.client_id
+        }
+
+        for attempt in range(max_retries + 1):
+            try:
+                response = self.session.get(
+                    url,
+                    headers=headers,
+                    params=params,
+                    timeout=15
+                )
+            except requests.RequestException as error:
+                if attempt < max_retries:
+                    time.sleep(min(2 ** attempt, 30))
+                    continue
+                raise TwitchAPIError(
+                    f"Twitch API request failed: {error}"
+                ) from error
+
+            if response.status_code in (429, 500, 502, 503, 504):
+                if attempt < max_retries:
+                    time.sleep(self._retry_delay(response, attempt))
+                    continue
+
+            if not response.ok:
+                raise TwitchAPIError(
+                    f"Twitch API request failed: "
+                    f"{response.status_code} {response.text}"
+                )
+
+            try:
+                return response.json()
+            except ValueError as error:
+                raise TwitchAPIError(
+                    f"Invalid JSON in Twitch API response: {error}"
+                ) from error
 
     def get_user(self, login):
         data = self._request(

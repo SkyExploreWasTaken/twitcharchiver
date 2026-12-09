@@ -3,7 +3,8 @@ from datetime import datetime
 from pathlib import Path
 
 
-DOWNLOAD_ROOT = Path("downloaded")
+PROJECT_ROOT = Path(__file__).resolve().parent
+DOWNLOAD_ROOT = PROJECT_ROOT / "downloaded"
 
 WINDOWS_INVALID_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 WINDOWS_RESERVED_NAMES = {
@@ -32,6 +33,34 @@ def sanitize_component(value):
 
 def parse_created_at(created_at):
     return datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+
+
+def resolve_project_path(path):
+    """Resolve a stored path relative to PROJECT_ROOT when not absolute."""
+    path = Path(path)
+
+    if path.is_absolute():
+        return path
+
+    return PROJECT_ROOT / path
+
+
+def to_stored_path(path):
+    """Return a PROJECT_ROOT-relative path string when possible."""
+    path = Path(path)
+
+    try:
+        return str(path.resolve().relative_to(PROJECT_ROOT))
+    except ValueError:
+        return str(path)
+
+
+def is_within_root(path, root=DOWNLOAD_ROOT):
+    """Return True if path resolves inside root."""
+    try:
+        return Path(path).resolve().is_relative_to(Path(root).resolve())
+    except OSError:
+        return False
 
 
 def build_video_path(
@@ -81,6 +110,7 @@ def self_test():
     )
 
     assert path.suffix == ".mkv"
+    assert path.name == expected_name
     assert path.name.endswith(
         "2026-09-23 18-37-12.mkv"
     )
