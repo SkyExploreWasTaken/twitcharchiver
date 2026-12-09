@@ -127,3 +127,7 @@ python filename.py
 python database.py
 python downloader.py
 ```
+
+## License
+
+Licensed under the [GNU General Public License v3.0](LICENSE).
